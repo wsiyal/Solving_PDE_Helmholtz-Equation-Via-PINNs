@@ -1,123 +1,279 @@
+"""
+Physics-Informed Neural Networks (PINNs) for 1D Helmholtz Equation
+
+This module implements PINNs to solve the 1D Helmholtz equation with Dirichlet
+boundary conditions.
+"""
+
 import tensorflow as tf
 import numpy as np
 import matplotlib.pyplot as plt
+from typing import List, Tuple
 
-# Define the neural network model for PINNs
-def create_PINN_model(layers, activation_function):
-    model = tf.keras.Sequential()
-    model.add(tf.keras.Input(shape=(1,)))  # Input layer for one-dimensional problem
-    for layer in layers:
-        model.add(tf.keras.layers.Dense(layer, activation=activation_function))
-    model.add(tf.keras.layers.Dense(1, activation=None))  # Output layer
+
+# =============================================================================
+# Configuration Constants
+# =============================================================================
+
+WAVE_NUMBERS = [2]  # Wave numbers to test
+NETWORK_LAYERS = [50, 100, 100, 50]
+ACTIVATION_FUNCTION = 'tanh'
+LEARNING_RATE = 0.001
+EPOCHS = 10000
+NUM_POINTS = 100
+
+
+# =============================================================================
+# Model Architecture
+# =============================================================================
+
+def create_pinn_model(layers: List[int], activation: str) -> tf.keras.Model:
+    """
+    Create a feedforward neural network for 1D PINN problems.
+    
+    Args:
+        layers: List of hidden layer sizes
+        activation: Activation function name
+        
+    Returns:
+        Keras Sequential model
+    """
+    model = tf.keras.Sequential([
+        tf.keras.Input(shape=(1,)),
+        *[tf.keras.layers.Dense(layer, activation=activation) for layer in layers],
+        tf.keras.layers.Dense(1, activation=None)
+    ])
     return model
 
-# Define the boundary conditions for the Helmholtz equation
-def apply_dirichlet_boundary_conditions(u, x):
-    bc0 = u[0] - 1
-    h = x[1] - x[0]
-    bc1 = (u[-1] - u[-2]) / h
-    return bc0**2 + bc1**2
 
-# Define the loss function for PINNs
-def PINNs_loss(model, x, k):
-    with tf.GradientTape() as tape:
-        tape.watch(x)
+# =============================================================================
+# Boundary Conditions
+# =============================================================================
+
+def apply_dirichlet_boundary_conditions(u: tf.Tensor, x: tf.Tensor) -> tf.Tensor:
+    """
+    Apply Dirichlet boundary conditions for the 1D Helmholtz problem.
+    
+    Boundary conditions:
+        u(0) = 1
+        du/dx(1) = 0 (Neumann)
+    
+    Args:
+        u: Predicted solution values
+        x: Spatial coordinates
+        
+    Returns:
+        Sum of squared boundary condition errors
+    """
+    bc_left = u[0] - 1  # Dirichlet at x=0
+    h = x[1] - x[0]
+    bc_right = (u[-1] - u[-2]) / h  # Neumann at x=1
+    
+    return bc_left**2 + bc_right**2
+
+
+# =============================================================================
+# Loss Functions
+# =============================================================================
+
+def pinn_loss(model: tf.keras.Model, x: tf.Tensor, k: float) -> tf.Tensor:
+    """
+    Compute the Physics-Informed loss for the 1D Helmholtz equation.
+    
+    The loss combines:
+        1. PDE residual: u_xx + k²u = 0
+        2. Boundary condition violations
+    
+    Args:
+        model: Neural network model
+        x: Spatial coordinates tensor
+        k: Wave number
+        
+    Returns:
+        Total loss value
+    """
+    with tf.GradientTape() as tape1:
+        tape1.watch(x)
         u = model(x)
+        
         with tf.GradientTape() as tape2:
             tape2.watch(x)
             u = model(x)
+        
         u_x = tape2.gradient(u, x)
-    u_xx = tape.gradient(u_x, x)
     
-    f = u_xx + k**2 * u
+    u_xx = tape1.gradient(u_x, x)
+    
+    # PDE residual
+    pde_residual = u_xx + k**2 * u
+    
+    # Boundary conditions loss
     bc_loss = apply_dirichlet_boundary_conditions(u, x)
-
-    return tf.reduce_mean(tf.square(f)) + bc_loss
-
-# Define parameters
-k_values = [2]  # Different values for k
-layers = [50, 100, 100, 50] # Define the layers
-activation_function = 'tanh'
-learning_rate = 0.001
-epochs = 10000
-
-# Prepare the data
-x_values = np.linspace(0, 1, 100).reshape(-1, 1)
-x_tf = tf.convert_to_tensor(x_values, dtype=tf.float32)
-
-for k in k_values:
-    # Create and compile the model
-    model = create_PINN_model(layers, activation_function)
-    optimizer = tf.keras.optimizers.Adam(learning_rate=learning_rate)
-    model.compile(optimizer=optimizer, loss=lambda y, u_pred: PINNs_loss(model, x_tf, k))
-
-    # Train the model
-    print(f"Training model with k = {k}")
-    history = model.fit(x_values, np.zeros_like(x_values), epochs=epochs, verbose=1)
-
-    # Predict the solution
-    u_pred = model.predict(x_values).flatten()
-
-    # Analytical solution
-    u_analytical = np.cos(k * x_values) + np.tan(k) * np.sin(k * x_values)
-
-    # Convert analytical solution to a TensorFlow tensor for consistency
-    u_analytical_tf = tf.convert_to_tensor(u_analytical, dtype=tf.float32)
-
-    # Convert predicted solution to a TensorFlow tensor
-    u_pred_tf = tf.convert_to_tensor(u_pred, dtype=tf.float32)
-
-    # Calculate Mean Squared Error
-    mse = tf.reduce_mean(tf.square(u_pred_tf - u_analytical_tf))
-
-    # Calculate Mean Absolute Error
-    mae = tf.reduce_mean(tf.abs(u_pred_tf - u_analytical_tf))
-
-    # After training, evaluate the model predictions and calculate the residuals
-    u_pred = model.predict(x_values).flatten()
-    u_analytical = np.cos(k * x_values) + np.tan(k) * np.sin(k * x_values)
     
-    # Calculate residuals
-    residuals = u_pred - u_analytical.flatten()
+    return tf.reduce_mean(tf.square(pde_residual)) + bc_loss
 
-    # Print the errors
-    print(f"Mean Squared Error (MSE) between PINN and analytical solution: {mse.numpy()}")
-    print(f"Mean Absolute Error (MAE) between PINN and analytical solution: {mae.numpy()}")
 
-    # Plot the training loss
+# =============================================================================
+# Analytical Solution
+# =============================================================================
+
+def analytical_solution_1d(x: np.ndarray, k: float) -> np.ndarray:
+    """
+    Compute the analytical solution for the 1D Helmholtz equation.
+    
+    Solution: u(x) = cos(kx) + tan(k)sin(kx)
+    
+    Args:
+        x: Spatial coordinates
+        k: Wave number
+        
+    Returns:
+        Analytical solution values
+    """
+    return np.cos(k * x) + np.tan(k) * np.sin(k * x)
+
+
+# =============================================================================
+# Error Metrics
+# =============================================================================
+
+def compute_error_metrics(u_pred: np.ndarray, 
+                          u_analytical: np.ndarray) -> Tuple[float, float]:
+    """
+    Compute MSE and MAE between predicted and analytical solutions.
+    
+    Args:
+        u_pred: Predicted solution
+        u_analytical: Analytical solution
+        
+    Returns:
+        Tuple of (MSE, MAE)
+    """
+    u_pred_tf = tf.convert_to_tensor(u_pred, dtype=tf.float32)
+    u_analytical_tf = tf.convert_to_tensor(u_analytical, dtype=tf.float32)
+    
+    mse = tf.reduce_mean(tf.square(u_pred_tf - u_analytical_tf)).numpy()
+    mae = tf.reduce_mean(tf.abs(u_pred_tf - u_analytical_tf)).numpy()
+    
+    return mse, mae
+
+
+# =============================================================================
+# Visualization Functions
+# =============================================================================
+
+def plot_training_history(history: tf.keras.callbacks.History, k: float) -> None:
+    """Plot training loss over epochs."""
     plt.figure(figsize=(10, 4))
     plt.plot(history.history['loss'])
-    plt.title(f'Model Loss for k={k}')
+    plt.title(f'Model Training Loss for k={k}')
     plt.ylabel('Loss')
     plt.xlabel('Epoch')
+    plt.grid(True, alpha=0.3)
     plt.show()
 
-    # Plot the residuals vs epochs
-    residuals = u_pred - u_analytical.flatten()
-    plt.figure(figsize=(10, 4))
-    plt.plot(residuals)
-    plt.title(f'Residuals vs. Epochs for k={k}')
-    plt.ylabel('Residual')
-    plt.xlabel('Epoch')
-    plt.show()
 
-# Comparison of PINN Predicted Solution and Analytical Solution for k
+def plot_solution_comparison(x: np.ndarray, u_pred: np.ndarray, 
+                             u_analytical: np.ndarray, k: float) -> None:
+    """
+    Plot predicted vs analytical solution.
+    
+    Args:
+        x: Spatial coordinates
+        u_pred: Predicted solution
+        u_analytical: Analytical solution
+        k: Wave number
+    """
     plt.figure(figsize=(10, 6))
-    plt.plot(x_values, u_pred, label='Predicted Solution (PINN)')
-    plt.plot(x_values, u_analytical, '--', label='Analytical Solution')
-    plt.title(f'Comparison of PINN Predicted Solution and Analytical Solution for k={k}')
+    plt.plot(x, u_pred, label='Predicted Solution (PINN)')
+    plt.plot(x, u_analytical, '--', label='Analytical Solution')
+    plt.title(f'Comparison: PINN vs Analytical (k={k})')
     plt.xlabel('x')
     plt.ylabel('u(x)')
     plt.legend()
+    plt.grid(True, alpha=0.3)
     plt.show()
 
-# Plot the difference between predicted and analytical solutions
+
+def plot_residuals(x: np.ndarray, residuals: np.ndarray, k: float) -> None:
+    """
+    Plot residuals (predicted - analytical).
+    
+    Args:
+        x: Spatial coordinates
+        residuals: Difference between predicted and analytical
+        k: Wave number
+    """
     plt.figure(figsize=(10, 4))
-    plt.plot(x_values, residuals, label='Residuals')
+    plt.plot(x, residuals, label='Residuals')
     plt.title(f'Residuals (Predicted - Analytical) for k={k}')
     plt.xlabel('x')
     plt.ylabel('Residual')
     plt.legend()
+    plt.grid(True, alpha=0.3)
     plt.show()
 
 
+# =============================================================================
+# Main Execution
+# =============================================================================
+
+def train_and_evaluate(k: float) -> None:
+    """
+    Train a PINN model for a given wave number and evaluate results.
+    
+    Args:
+        k: Wave number for the Helmholtz equation
+    """
+    print(f"\n{'='*60}")
+    print(f"Training model with k = {k}")
+    print('='*60)
+    
+    # Prepare data
+    x_values = np.linspace(0, 1, NUM_POINTS).reshape(-1, 1)
+    x_tf = tf.convert_to_tensor(x_values, dtype=tf.float32)
+    
+    # Create and compile model
+    model = create_pinn_model(NETWORK_LAYERS, ACTIVATION_FUNCTION)
+    optimizer = tf.keras.optimizers.Adam(learning_rate=LEARNING_RATE)
+    model.compile(
+        optimizer=optimizer,
+        loss=lambda y_true, u_pred: pinn_loss(model, x_tf, k)
+    )
+    
+    # Train model
+    history = model.fit(
+        x_values, 
+        np.zeros_like(x_values), 
+        epochs=EPOCHS, 
+        verbose=1
+    )
+    
+    # Get predictions
+    u_pred = model.predict(x_values).flatten()
+    
+    # Get analytical solution
+    u_analytical = analytical_solution_1d(x_values.flatten(), k)
+    
+    # Calculate residuals
+    residuals = u_pred - u_analytical
+    
+    # Compute error metrics
+    mse, mae = compute_error_metrics(u_pred, u_analytical)
+    print(f"\nMean Squared Error (MSE): {mse}")
+    print(f"Mean Absolute Error (MAE): {mae}")
+    
+    # Visualizations
+    plot_training_history(history, k)
+    plot_residuals(x_values.flatten(), residuals, k)
+    plot_solution_comparison(x_values.flatten(), u_pred, u_analytical, k)
+
+
+def main():
+    """Main function to run PINN training for all wave numbers."""
+    for k in WAVE_NUMBERS:
+        train_and_evaluate(k)
+
+
+if __name__ == "__main__":
+    main()
